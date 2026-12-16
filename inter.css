@@ -1,0 +1,9 @@
+/* Police Inter (latin), hébergée ici pour marcher hors ligne. Une seule
+   fichier "variable" couvre toutes les graisses de 100 à 900. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/inter-latin.woff2") format("woff2");
+}
