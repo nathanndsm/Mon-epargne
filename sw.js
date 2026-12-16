@@ -2,7 +2,7 @@
 // Quand tu modifies un fichier de l'app, augmente CACHE_VERSION (ex. "v2") pour forcer la mise à jour.
 // Si tu ajoutes un fichier JS, ajoute-le aussi dans la liste ASSETS.
 
-const CACHE_VERSION = "v3";
+const CACHE_VERSION = "v4";
 const CACHE_NAME = "mon-budget-" + CACHE_VERSION;
 
 const ASSETS = [

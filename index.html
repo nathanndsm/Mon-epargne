@@ -397,6 +397,25 @@ select.inline { appearance: none; -webkit-appearance: none; }
 }
 
 .neg { color: var(--danger); }
+.pos { color: var(--accent); }
+
+/* Deux champs côte à côte (investi / valeur actuelle) */
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+.pair label { display: block; min-width: 0; }
+.pair label span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.pair .inline { text-align: right; padding: 8px 10px; }
+
+.stat .inline.big { margin-top: 8px; }
 
 .alert { border-color: #3a2424; }
 .alert .label { color: var(--danger); }
@@ -596,9 +615,9 @@ select.inline { appearance: none; -webkit-appearance: none; }
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.2a2.8 2.8 0 0 0-2.5-1.2c-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2 2.6.8 2.6 2-1.1 2-2.6 2a2.8 2.8 0 0 1-2.5-1.2M12 6.5V8m0 8v1.5"/></svg>
       <span>Épargne</span>
     </a>
-    <a href="#avenir" data-tab="avenir">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-      <span>À venir</span>
+    <a href="#invest" data-tab="invest">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+      <span>Invest.</span>
     </a>
     <a href="#reglages" data-tab="reglages">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
@@ -715,9 +734,10 @@ const NS_js_db = (() => {
 // Le store "reglages" stocke des paires { key, value }.
 
 const DB_NAME = "mon-budget";
-const DB_VERSION = 1;
+const DB_VERSION = 2;   // v2 : ajout du store "actifs" (investissements)
 
 const STORES = [
+  "actifs",       // investissements : { id, nom, type, investi, valeur, dateMaj }
   "categories",   // catégories de dépenses du mois : { id, nom, budget, ordre }
   "depenses",     // dépenses : { id, montant, categorie, note, date }
   "favoris",      // dépenses favorites : { id, nom, montant, categorie }
@@ -746,7 +766,12 @@ function open() {
           }
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        // Si une autre fenêtre veut mettre la base à jour, on ferme cette connexion
+        // pour qu'elle ne bloque pas la mise à jour.
+        req.result.onversionchange = () => req.result.close();
+        resolve(req.result);
+      };
       req.onerror = () => reject(req.error);
     });
   }
@@ -866,15 +891,15 @@ return { toast, openSheet };
 })();
 
 const NS_js_calc = (() => {
-const getAll = NS_js_db.getAll;
-const moisCourant = NS_js_util.moisCourant, todayISO = NS_js_util.todayISO;
-// Calculs communs : dépenses, revenu, dépenses à venir, total de l'épargne.
+const getAll = NS_js_db.getAll, put = NS_js_db.put;
+const moisCourant = NS_js_util.moisCourant, todayISO = NS_js_util.todayISO, uid = NS_js_util.uid, euros = NS_js_util.euros;
+// Calculs communs : dépenses, revenu, épargne, investissements, patrimoine net.
 
 
 
 const sum = (list, f) => list.reduce((s, x) => s + (f(x) || 0), 0);
 
-// Ajoute n jours à une date "AAAA-MM-JJ" et renvoie une date au même format.
+// Ajoute n jours à une date "AAAA-MM-JJ".
 function addDays(iso, n) {
   const [y, m, d] = iso.split("-").map(Number);
   const date = new Date(y, m - 1, d + n);
@@ -891,12 +916,13 @@ function addMonths(iso, n) {
 }
 
 async function resume(mois = moisCourant()) {
-  const [cats, depenses, revenus, epargne, avenir] = await Promise.all([
+  const [cats, depenses, revenus, epargne, avenir, actifs] = await Promise.all([
     getAll("categories"),
     getAll("depenses"),
     getAll("revenus"),
     getAll("epargne_cats"),
     getAll("avenir"),
+    getAll("actifs"),
   ]);
 
   const depMois = depenses.filter((d) => d.date && d.date.startsWith(mois));
@@ -907,19 +933,12 @@ async function resume(mois = moisCourant()) {
 
   const revenu = sum(revenus.filter((r) => r.mois === mois), (r) => r.montant);
   const depense = sum(depMois, (d) => d.montant);
-
-  // Dépenses à venir : seulement celles qui ne sont pas encore payées.
-  const aVenir = avenir.filter((a) => !a.paye && a.date);
-  const today = todayISO();
-  const dans30 = addDays(today, 30);
-  const dans3 = addDays(today, 3);
-  const aVenirMois = aVenir.filter((a) => a.date.startsWith(mois));
-  const aVenir30 = aVenir.filter((a) => a.date >= today && a.date <= dans30);
-  const alertes = aVenir.filter((a) => a.date >= today && a.date <= dans3)
-    .sort((a, b) => a.date.localeCompare(b.date));
-
   const reste = revenu - depense;
-  const aVenirMoisTotal = sum(aVenirMois, (a) => a.montant);
+
+  const epargneTotal = sum(epargne, (c) => c.solde);
+  const investi = sum(actifs, (a) => a.investi);
+  const valeur = sum(actifs, (a) => a.valeur);
+  const gain = valeur - investi;
 
   return {
     cats,
@@ -929,17 +948,39 @@ async function resume(mois = moisCourant()) {
     depense,
     reste,
     parCat,
-    epargne: sum(epargne, (c) => c.solde),
+    epargne: epargneTotal,
     epargneCats: epargne,
+    actifs,
+    investi,
+    valeur,
+    gain,
+    gainPct: investi > 0 ? (gain / investi) * 100 : 0,
+    patrimoine: epargneTotal + valeur,
     avenir,
-    aVenirMois,
-    aVenirMoisTotal,
-    aVenir30Total: sum(aVenir30, (a) => a.montant),
-    alertes,
-    disponible: reste - aVenirMoisTotal,
   };
 }
-return { addDays, addMonths, resume };
+
+// Modifie le total épargné. La différence avec les autres catégories va dans « Non affecté ».
+// Renvoie un message d'erreur, ou null si tout va bien.
+async function setTotalEpargne(total) {
+  const cats = await getAll("epargne_cats");
+  const nonAff = cats.find((c) => c.nom === "Non affecté");
+  const autres = sum(cats.filter((c) => c !== nonAff), (c) => c.solde);
+  if (total < autres) {
+    return `Le total ne peut pas être inférieur à ${euros(autres)} : c'est la somme de tes autres catégories.`;
+  }
+  const reste = total - autres;
+  if (nonAff) {
+    await put("epargne_cats", { ...nonAff, solde: reste });
+  } else if (reste > 0) {
+    await put("epargne_cats", {
+      id: uid(), nom: "Non affecté", solde: reste,
+      objectif: null, dateCible: null, mensuel: 0, creeLe: new Date().toISOString(),
+    });
+  }
+  return null;
+}
+return { addDays, addMonths, resume, setTotalEpargne };
 })();
 
 const NS_js_migrate = (() => {
@@ -1099,25 +1140,19 @@ return { openExpenseSheet };
 })();
 
 const NS_js_screens_accueil = (() => {
-const animateEuros = NS_js_util.animateEuros, euros = NS_js_util.euros, esc = NS_js_util.esc, moisCourant = NS_js_util.moisCourant, dateFr = NS_js_util.dateFr;
-const resume = NS_js_calc.resume;
-// Accueil : les chiffres clés du mois, les dépenses à venir et les alertes des 3 prochains jours.
+const animateEuros = NS_js_util.animateEuros, euros = NS_js_util.euros, montantSaisi = NS_js_util.montantSaisi, toCents = NS_js_util.toCents, moisCourant = NS_js_util.moisCourant, notifier = NS_js_util.notifier;
+const resume = NS_js_calc.resume, setTotalEpargne = NS_js_calc.setTotalEpargne;
+const toast = NS_js_ui.toast;
+// Accueil : total épargné (modifiable), reste du mois, investissements et patrimoine net.
 
 
+
+
+const gainClass = (g) => (g > 0 ? "pos" : g < 0 ? "neg" : "");
+const signe = (c) => (c > 0 ? "+" : c < 0 ? "−" : "");
 
 async function render(view) {
   const r = await resume(moisCourant());
-
-  const alertes = r.alertes.length
-    ? `<section class="alert card wide">
-         <div class="label">Dans les 3 prochains jours</div>
-         ${r.alertes.map((a) => `
-           <div class="alert-line">
-             <span>${esc(a.nom)} · ${dateFr(a.date)}</span>
-             <span class="num">${euros(a.montant)}</span>
-           </div>`).join("")}
-       </section>`
-    : "";
 
   view.innerHTML = `
     <header class="screen-head">
@@ -1125,12 +1160,10 @@ async function render(view) {
       <p class="sub">${new Date().toLocaleDateString("fr-FR", { month: "long", year: "numeric" })}</p>
     </header>
 
-    ${alertes}
-
     <section class="grid-2">
       <div class="card stat wide">
-        <div class="label">Total épargne</div>
-        <div class="value num" data-anim="${r.epargne}">0 €</div>
+        <div class="label">Total épargné (touche pour modifier)</div>
+        <input id="totalEp" class="inline big num" inputmode="decimal" value="${montantSaisi(r.epargne)}" aria-label="Total épargné">
       </div>
       <div class="card stat">
         <div class="label">Reste du mois</div>
@@ -1138,14 +1171,14 @@ async function render(view) {
         <div class="hint">Revenu moins dépenses</div>
       </div>
       <div class="card stat">
-        <div class="label">Dépenses à venir</div>
-        <div class="value num" data-anim="${r.aVenirMoisTotal}">0 €</div>
-        <div class="hint">Non payées, ce mois-ci</div>
+        <div class="label">Investissements</div>
+        <div class="value num" data-anim="${r.valeur}">0 €</div>
+        <div class="hint num ${gainClass(r.gain)}">${signe(r.gain)}${euros(Math.abs(r.gain))}</div>
       </div>
       <div class="card stat wide">
-        <div class="label">Disponible réel</div>
-        <div class="value num ${r.disponible < 0 ? "neg" : ""}" data-anim="${r.disponible}">0 €</div>
-        <div class="hint">Reste du mois moins les dépenses à venir</div>
+        <div class="label">Patrimoine net</div>
+        <div class="value num" data-anim="${r.patrimoine}">0 €</div>
+        <div class="hint">Épargne + investissements</div>
       </div>
     </section>
 
@@ -1166,6 +1199,18 @@ async function render(view) {
 
   view.querySelectorAll("[data-anim]").forEach((node) => {
     animateEuros(node, Number(node.dataset.anim));
+  });
+
+  view.querySelector("#totalEp").addEventListener("change", async (e) => {
+    const cents = toCents(e.target.value);
+    if (cents === null || cents < 0) {
+      toast("Montant invalide. Exemple : 850,00");
+      notifier();
+      return;
+    }
+    const erreur = await setTotalEpargne(cents);
+    if (erreur) toast(erreur);
+    notifier();
   });
 }
 return { render };
@@ -1313,9 +1358,9 @@ return { render };
 const NS_js_screens_epargne = (() => {
 const put = NS_js_db.put, remove = NS_js_db.remove;
 const euros = NS_js_util.euros, esc = NS_js_util.esc, fillBar = NS_js_util.fillBar, uid = NS_js_util.uid, toCents = NS_js_util.toCents, montantSaisi = NS_js_util.montantSaisi, notifier = NS_js_util.notifier;
-const resume = NS_js_calc.resume;
+const resume = NS_js_calc.resume, setTotalEpargne = NS_js_calc.setTotalEpargne;
 const toast = NS_js_ui.toast;
-// Épargne : soldes modifiables par catégorie, ajout et suppression. (Mouvements à l'étape 4.)
+// Épargne : total modifiable, soldes modifiables par catégorie, ajout et suppression.
 
 
 
@@ -1343,8 +1388,14 @@ async function render(view) {
   view.innerHTML = `
     <header class="screen-head">
       <h1>Épargne</h1>
-      <p class="sub">Total : <span class="num">${euros(total)}</span></p>
+      <p class="sub">Touche le total pour le modifier</p>
     </header>
+
+    <section class="card stat" style="margin-top:20px">
+      <div class="label">Total épargné</div>
+      <input id="totalEp" class="inline big num" inputmode="decimal" value="${montantSaisi(total)}" aria-label="Total épargné">
+      <div class="hint">Les catégories ci-dessous se répartissent ce total. La différence va dans « Non affecté ».</div>
+    </section>
 
     <div class="section-head">
       <h2 class="section-title">Catégories</h2>
@@ -1356,6 +1407,14 @@ async function render(view) {
   `;
 
   view.querySelectorAll("[data-pct]").forEach((node) => fillBar(node, Number(node.dataset.pct)));
+
+  view.querySelector("#totalEp").addEventListener("change", async (e) => {
+    const cents = toCents(e.target.value);
+    if (cents === null || cents < 0) { toast("Montant invalide. Exemple : 850,00"); notifier(); return; }
+    const erreur = await setTotalEpargne(cents);
+    if (erreur) toast(erreur);
+    notifier();
+  });
 
   view.querySelectorAll(".row[data-cat]").forEach((row) => {
     const cat = cats.find((c) => c.id === row.dataset.cat);
@@ -1394,156 +1453,153 @@ async function render(view) {
 return { render };
 })();
 
-const NS_js_screens_avenir = (() => {
-const getAll = NS_js_db.getAll, put = NS_js_db.put, remove = NS_js_db.remove;
-const euros = NS_js_util.euros, esc = NS_js_util.esc, uid = NS_js_util.uid, toCents = NS_js_util.toCents, montantSaisi = NS_js_util.montantSaisi, dateFr = NS_js_util.dateFr, todayISO = NS_js_util.todayISO, notifier = NS_js_util.notifier;
-const resume = NS_js_calc.resume, addMonths = NS_js_calc.addMonths;
+const NS_js_screens_invest = (() => {
+const put = NS_js_db.put, remove = NS_js_db.remove;
+const euros = NS_js_util.euros, esc = NS_js_util.esc, uid = NS_js_util.uid, toCents = NS_js_util.toCents, montantSaisi = NS_js_util.montantSaisi, todayISO = NS_js_util.todayISO, notifier = NS_js_util.notifier;
+const resume = NS_js_calc.resume;
 const openSheet = NS_js_ui.openSheet, toast = NS_js_ui.toast;
-// À venir : dépenses prévues. « Marquer comme payé » crée la dépense et programme la suivante si récurrente.
+// Investissements : chaque placement a un montant investi et une valeur actuelle (saisie à la main).
+// Le gain ou la perte et le patrimoine net se calculent à partir de ces valeurs.
 
 
 
 
+
+const TYPES = ["Actions", "ETF", "Fonds", "Crypto", "Obligations", "Immobilier", "Autre"];
+
+const gainClass = (g) => (g > 0 ? "pos" : g < 0 ? "neg" : "");
+const signe = (c) => (c > 0 ? "+" : c < 0 ? "−" : "");
 
 async function render(view) {
   const r = await resume();
-  const cats = (await getAll("categories")).sort((a, b) => (a.ordre ?? 0) - (b.ordre ?? 0));
-  const nomCat = (id) => (cats.find((c) => c.id === id) || {}).nom || "";
+  const actifs = r.actifs.slice().sort((a, b) => (b.valeur || 0) - (a.valeur || 0));
 
-  const aVenir = r.avenir.filter((a) => !a.paye).sort((a, b) => a.date.localeCompare(b.date));
-  const payees = r.avenir.filter((a) => a.paye).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10);
-  const today = todayISO();
-
-  const lignes = aVenir.map((a) => {
-    const urgent = r.alertes.some((x) => x.id === a.id);
+  const lignes = actifs.map((a) => {
+    const gain = (a.valeur || 0) - (a.investi || 0);
+    const pct = a.investi > 0 ? (gain / a.investi) * 100 : 0;
     return `
-      <div class="row ${urgent ? "urgent" : ""}">
+      <div class="row" data-id="${a.id}">
         <div class="row-top">
-          <span class="row-name">${esc(a.nom)}</span>
-          <span class="row-amount num">${euros(a.montant)}</span>
+          <input class="inline name" data-field="nom" value="${esc(a.nom)}" maxlength="40" aria-label="Nom du placement">
+          <button class="del" data-del="${a.id}" aria-label="Supprimer le placement">×</button>
         </div>
-        <div class="row-sub">${dateFr(a.date)}${a.recurrence === "mensuelle" ? " · chaque mois" : ""}${nomCat(a.categorie) ? " · " + esc(nomCat(a.categorie)) : ""}</div>
-        <div class="row-actions">
-          <button class="btn small primary" data-pay="${a.id}">Marquer comme payé</button>
-          <button class="btn small" data-del="${a.id}">Supprimer</button>
+        <div class="row-sub">${esc(a.type || "")}</div>
+        <div class="pair">
+          <label><span>Investi</span>
+            <input class="inline num" data-field="investi" inputmode="decimal" value="${montantSaisi(a.investi)}" aria-label="Montant investi">
+          </label>
+          <label><span>Valeur actuelle</span>
+            <input class="inline num" data-field="valeur" inputmode="decimal" value="${montantSaisi(a.valeur)}" aria-label="Valeur actuelle">
+          </label>
         </div>
+        <div class="row-sub num ${gainClass(gain)}">${signe(gain)}${euros(Math.abs(gain))} (${pct >= 0 ? "+" : ""}${pct.toFixed(1).replace(".", ",")} %)</div>
       </div>`;
   }).join("");
 
-  const lignesPayees = payees.map((a) => `
-      <div class="row">
-        <div class="row-top">
-          <span class="row-name">${esc(a.nom)}</span>
-          <span class="row-amount num">${euros(a.montant)}</span>
-        </div>
-        <div class="row-sub">Payée le ${dateFr(a.date)}</div>
-      </div>`).join("");
-
   view.innerHTML = `
     <header class="screen-head">
-      <h1>À venir</h1>
-      <p class="sub">Dépenses prévues</p>
+      <h1>Investissements</h1>
+      <p class="sub">Valeurs mises à jour à la main</p>
     </header>
 
     <section class="grid-2">
       <div class="card stat wide">
-        <div class="label">Total des 30 prochains jours</div>
-        <div class="value num">${euros(r.aVenir30Total)}</div>
+        <div class="label">Valeur actuelle</div>
+        <div class="value num">${euros(r.valeur)}</div>
+        <div class="hint">Investi : <span class="num">${euros(r.investi)}</span></div>
       </div>
       <div class="card stat">
-        <div class="label">Ce mois-ci</div>
-        <div class="value num">${euros(r.aVenirMoisTotal)}</div>
+        <div class="label">Gain ou perte</div>
+        <div class="value num ${gainClass(r.gain)}">${signe(r.gain)}${euros(Math.abs(r.gain))}</div>
+        <div class="hint num ${gainClass(r.gain)}">${r.gainPct >= 0 ? "+" : ""}${r.gainPct.toFixed(1).replace(".", ",")} %</div>
+      </div>
+      <div class="card stat">
+        <div class="label">Patrimoine net</div>
+        <div class="value num">${euros(r.patrimoine)}</div>
+        <div class="hint">Épargne + investissements</div>
       </div>
     </section>
 
     <div class="section-head">
-      <h2 class="section-title">À payer</h2>
-      <button class="btn small" id="addAvenir">+ Ajouter</button>
+      <h2 class="section-title">Mes placements</h2>
+      <button class="btn small" id="addActif">+ Placement</button>
     </div>
-    ${aVenir.length
+    ${actifs.length
       ? `<section class="list">${lignes}</section>`
-      : `<p class="empty">Aucune dépense prévue. Ajoute ta première échéance.</p>`}
-
-    ${payees.length ? `<h2 class="section-title">Déjà payées</h2><section class="list">${lignesPayees}</section>` : ""}
+      : `<p class="empty">Aucun placement. Ajoute ton premier investissement.</p>`}
   `;
 
-  view.querySelector("#addAvenir").addEventListener("click", () => ouvrirFormulaire(cats));
+  view.querySelector("#addActif").addEventListener("click", ouvrirFormulaire);
 
-  view.querySelectorAll("[data-pay]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const item = r.avenir.find((a) => a.id === btn.dataset.pay);
-      if (!item) return;
-      await put("depenses", {
-        id: uid(), montant: item.montant, categorie: item.categorie || null,
-        note: item.nom, date: item.date,
+  view.querySelectorAll(".row[data-id]").forEach((row) => {
+    const actif = actifs.find((a) => a.id === row.dataset.id);
+    row.querySelectorAll("input[data-field]").forEach((input) => {
+      input.addEventListener("change", async () => {
+        if (input.dataset.field === "nom") {
+          const nom = input.value.trim();
+          if (!nom) { toast("Le nom ne peut pas être vide."); notifier(); return; }
+          await put("actifs", { ...actif, nom });
+        } else {
+          const cents = toCents(input.value);
+          if (cents === null || cents < 0) { toast("Montant invalide. Exemple : 1 500,00"); notifier(); return; }
+          await put("actifs", { ...actif, [input.dataset.field]: cents, dateMaj: todayISO() });
+        }
+        notifier();
       });
-      await put("avenir", { ...item, paye: true });
-      if (item.recurrence === "mensuelle") {
-        await put("avenir", { ...item, id: uid(), date: addMonths(item.date, 1), paye: false });
-      }
-      toast(`${item.nom} : payée, ajoutée aux dépenses du mois.`);
-      notifier();
     });
   });
 
   view.querySelectorAll("[data-del]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("Supprimer cette dépense prévue ?")) return;
-      await remove("avenir", btn.dataset.del);
+      if (!confirm("Supprimer ce placement ?")) return;
+      await remove("actifs", btn.dataset.del);
       notifier();
     });
   });
 }
 
-function ouvrirFormulaire(cats) {
+function ouvrirFormulaire() {
   openSheet(`
     <div class="sheet-head">
-      <h2>Dépense à venir</h2>
+      <h2>Nouveau placement</h2>
       <button class="quiet" data-close>Fermer</button>
     </div>
     <label class="field"><span>Nom</span>
-      <input id="aNom" class="inline" maxlength="60" placeholder="Ex : loyer, abonnement" autocomplete="off">
+      <input id="iNom" class="inline" maxlength="40" placeholder="Ex : ETF Monde, Bitcoin" autocomplete="off">
     </label>
-    <label class="field"><span>Montant</span>
-      <input id="aMontant" class="inline num" inputmode="decimal" placeholder="0,00" autocomplete="off">
-    </label>
-    <label class="field"><span>Date</span>
-      <input id="aDate" class="inline" type="date" value="${todayISO()}">
-    </label>
-    <label class="field"><span>Récurrence</span>
-      <select id="aRec" class="inline">
-        <option value="aucune">Une seule fois</option>
-        <option value="mensuelle">Chaque mois</option>
+    <label class="field"><span>Type</span>
+      <select id="iType" class="inline">
+        ${TYPES.map((t) => `<option value="${t}">${t}</option>`).join("")}
       </select>
     </label>
-    <label class="field"><span>Catégorie (facultatif)</span>
-      <select id="aCat" class="inline">
-        <option value="">Sans catégorie</option>
-        ${cats.map((c) => `<option value="${c.id}">${esc(c.nom)}</option>`).join("")}
-      </select>
+    <label class="field"><span>Montant investi</span>
+      <input id="iInvesti" class="inline num" inputmode="decimal" placeholder="0,00" autocomplete="off">
     </label>
-    <p id="aErr" class="err" role="alert"></p>
-    <button class="btn primary full" id="aSave">Enregistrer</button>
+    <label class="field"><span>Valeur actuelle (facultatif, sinon = montant investi)</span>
+      <input id="iValeur" class="inline num" inputmode="decimal" placeholder="0,00" autocomplete="off">
+    </label>
+    <p id="iErr" class="err" role="alert"></p>
+    <button class="btn primary full" id="iSave">Enregistrer</button>
   `, (sheet, close) => {
-    sheet.querySelector("#aSave").addEventListener("click", async () => {
-      const nom = sheet.querySelector("#aNom").value.trim();
-      const cents = toCents(sheet.querySelector("#aMontant").value);
-      const err = sheet.querySelector("#aErr");
-      if (!nom) { err.textContent = "Donne un nom à cette dépense."; return; }
-      if (cents === null || cents <= 0) { err.textContent = "Entre un montant (par exemple 45,00)."; return; }
-      const date = sheet.querySelector("#aDate").value || todayISO();
-      await put("avenir", {
-        id: uid(), nom, montant: cents, date,
-        recurrence: sheet.querySelector("#aRec").value,
-        categorie: sheet.querySelector("#aCat").value || null,
-        paye: false,
+    sheet.querySelector("#iSave").addEventListener("click", async () => {
+      const nom = sheet.querySelector("#iNom").value.trim();
+      const investi = toCents(sheet.querySelector("#iInvesti").value);
+      const valeurTxt = sheet.querySelector("#iValeur").value;
+      const valeur = valeurTxt.trim() === "" ? investi : toCents(valeurTxt);
+      const err = sheet.querySelector("#iErr");
+      if (!nom) { err.textContent = "Donne un nom à ce placement."; return; }
+      if (investi === null || investi < 0) { err.textContent = "Entre le montant investi."; return; }
+      if (valeur === null || valeur < 0) { err.textContent = "Valeur actuelle invalide."; return; }
+      await put("actifs", {
+        id: uid(), nom, type: sheet.querySelector("#iType").value,
+        investi, valeur, dateMaj: todayISO(),
       });
       close();
       notifier();
     });
   });
 }
-return { render };
+return { TYPES, render };
 })();
 
 const NS_js_screens_reglages = (() => {
@@ -1580,7 +1636,7 @@ const openExpenseSheet = NS_js_depense.openExpenseSheet;
 const accueil = NS_js_screens_accueil;
 const mois = NS_js_screens_mois;
 const epargne = NS_js_screens_epargne;
-const avenir = NS_js_screens_avenir;
+const invest = NS_js_screens_invest;
 const reglages = NS_js_screens_reglages;
 // Point d'entrée : lance la migration, puis affiche l'onglet demandé dans l'adresse (#accueil, #mois...).
 
@@ -1593,7 +1649,7 @@ const reglages = NS_js_screens_reglages;
 
 
 
-const SCREENS = { accueil, mois, epargne, avenir, reglages };
+const SCREENS = { accueil, mois, epargne, invest, reglages };
 const view = document.getElementById("view");
 let renderId = 0;
 
