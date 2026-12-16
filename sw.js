@@ -2,29 +2,16 @@
 // Quand tu modifies un fichier de l'app, augmente CACHE_VERSION (ex. "v2") pour forcer la mise à jour.
 // Si tu ajoutes un fichier JS, ajoute-le aussi dans la liste ASSETS.
 
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 const CACHE_NAME = "mon-budget-" + CACHE_VERSION;
 
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
-  "./styles.css",
-  "./inter.css",
-  "./fonts/inter-latin.woff2",
-  "./js/app.js",
-  "./js/db.js",
-  "./js/migrate.js",
-  "./js/ui.js",
-  "./js/util.js",
-  "./js/screens/accueil.js",
-  "./js/screens/mois.js",
-  "./js/screens/epargne.js",
-  "./js/screens/avenir.js",
-  "./js/screens/reglages.js",
-  "./icons/icon-192.png",
-  "./icons/icon-512.png",
-  "./icons/apple-touch-icon.png",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (event) => {
